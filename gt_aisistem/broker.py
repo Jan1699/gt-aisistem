@@ -1,4 +1,4 @@
-"""Read-only Trading 212 Invest API client. Credentials are only read server-side."""
+"""Read-only Trading 212 Invest API client; documented endpoints only."""
 from __future__ import annotations
 import base64
 import json
@@ -8,8 +8,10 @@ import urllib.request
 
 
 class Trading212ReadOnly:
+    # Verified against https://docs.trading212.com/api/accounts,
+    # /api/positions/getpositions, /api/orders and /api/historical-events/orders_1.
     PATHS = {"summary": "/api/v0/equity/account/summary", "positions": "/api/v0/equity/positions",
-             "orders": "/api/v0/equity/orders", "history": "/api/v0/equity/history"}
+             "orders": "/api/v0/equity/orders", "history": "/api/v0/equity/history/orders"}
 
     def __init__(self, *, account: str | None = None, api_key: str | None = None,
                  api_secret: str | None = None, timeout: float = 8.0):
