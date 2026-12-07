@@ -1,0 +1,103 @@
+"""Small standard-library HTTP API; bind to localhost by default."""
+from __future__ import annotations
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+from .analysis import analyze, capital_flows
+from .broker import Trading212ReadOnly
+from .models import Snapshot
+from .robot import PaperRobot
+from .store import Store
+
+
+class Application:
+    def __init__(self, db_path=None):
+        self.store = Store(db_path or os.getenv("GT_DB_PATH", "gt_aisistem.sqlite3"))
+        self.robot = PaperRobot(self.store, initial_equity=float(os.getenv("GT_DEMO_EQUITY", "100000")))
+        self.broker = Trading212ReadOnly()
+
+
+class Handler(BaseHTTPRequestHandler):
+    app = Application()
+    server_version = "GTAISistem/2"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def send_json(self, status, value):
+        payload = json.dumps(value, ensure_ascii=False, default=str).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def body(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size > 1_000_000:
+            raise ValueError("request body too large")
+        return json.loads(self.rfile.read(size) or b"{}")
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/health":
+                return self.send_json(200, {"status": "ok", "version": "2.0.0"})
+            if path == "/api/dashboard":
+                return self.send_json(200, {"robot": self.app.robot.status(), "broker": self.app.broker.status(),
+                    "positions": self.app.store.open_positions(), "recent_decisions": self.app.store.rows("decisions")[:20],
+                    "recent_events": self.app.store.rows("events")[:20]})
+            if path == "/api/robot/status":
+                return self.send_json(200, self.app.robot.status())
+            if path == "/api/positions":
+                return self.send_json(200, self.app.store.rows("positions"))
+            if path == "/api/decisions":
+                return self.send_json(200, self.app.store.rows("decisions")[:100])
+            if path.startswith("/api/broker/"):
+                resource = path.rsplit("/", 1)[-1]
+                return self.send_json(200, {"account": self.app.broker.account, "mode": "read-only", "data": self.app.broker.get(resource)})
+            return self.send_json(404, {"error": "endpoint not found"})
+        except (ValueError, KeyError) as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self.send_json(503, {"error": str(exc)})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            data = self.body()
+            if path == "/api/market/snapshot":
+                snapshot = Snapshot.from_dict(data)
+                self.app.store.save_snapshot(snapshot)
+                return self.send_json(201, {"stored": True, "instrument": snapshot.instrument, "source": snapshot.source})
+            if path == "/api/analysis":
+                result = analyze(Snapshot.from_dict(data))
+                return self.send_json(200, result)
+            if path == "/api/capital-flows":
+                return self.send_json(200, capital_flows(data.get("flows", [])))
+            if path == "/api/robot/start":
+                return self.send_json(200, self.app.robot.start())
+            if path == "/api/robot/stop":
+                return self.send_json(200, self.app.robot.stop(emergency=bool(data.get("emergency", False))))
+            if path == "/api/robot/tick":
+                return self.send_json(200, self.app.robot.tick(str(data["instrument"])))
+            return self.send_json(404, {"error": "endpoint not found"})
+        except (ValueError, KeyError) as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self.send_json(503, {"error": str(exc)})
+
+
+def serve(host=None, port=None):
+    host = host or os.getenv("GT_HOST", "127.0.0.1")
+    port = int(port or os.getenv("GT_PORT", "8080"))
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    print(f"GT AI System V2 listening on http://{host}:{port} (paper trading only)")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
