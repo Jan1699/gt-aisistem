@@ -34,7 +34,9 @@ class Store:
 
     def connect(self):
         if self._memory:
+            self._memory_db.row_factory = sqlite3.Row
             return self._memory_db
+            
         db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")

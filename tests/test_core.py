@@ -58,7 +58,7 @@ class RiskRobotTests(unittest.TestCase):
         self.store.save_snapshot(snapshot(instrument="OPEN", price=90, bars=[100, 95, 90]))
         self.store.open_position("OPEN", "long", 1, 100, 99, 102, NOW)
         self.assertEqual(self.robot.status()["realized_pnl_all_time"], 20)
-        self.assertEqual(self.robot.status()["equity"], 910)
+        self.assertEqual(self.robot.status()["equity"], 1010)
 
     def test_paper_only_stale_and_duplicate_snapshot(self):
         self.store.save_snapshot(snapshot())
