@@ -1,0 +1,46 @@
+name: GT demo 30 dni
+on:
+  push:
+    paths: ['.github/workflows/gt-demo.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '3-58/5 * 17-31 12 *'
+    - cron: '3-58/5 * 1-16 1 *'
+permissions: {}
+jobs:
+  demo:
+    if: github.run_number <= 8640
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Simulace bez brokera
+        run: |
+          python3 - <<'PY'
+          import time,random,os
+          from datetime import datetime,timezone
+          start=int(datetime(2026,12,17,21,6,tzinfo=timezone.utc).timestamp())
+          minutes=max(0,min(43200,(int(time.time())-start)//60))
+          rng=random.Random(71)
+          equity=day=1000
+          price=100
+          history=[price]
+          position=None
+          count=0
+          for i in range(minutes):
+              if i%1440==0: day=equity
+              price*=1+rng.uniform(-.004,.004)
+              history.append(price)
+              if position:
+                  entry,size=position
+                  if price<=entry*.99 or price>=entry*1.02 or price<history[-13] or i==43199:
+                      equity+=size*(price*.999-entry*1.001)
+                      count+=1
+                      position=None
+              elif i>=60 and i<43199 and equity>=day*.98 and price>max(history[-61:-1]):
+                  position=price,equity*.25/price
+          if position: equity+=size*(price*.999-entry*1.001)
+          assert 0<equity<1e10
+          report=f"GT • syntetický test infrastruktury • {minutes}/43200 min • {count} uzavřených obchodů • {equity:.2f} demo USD"
+          print(report)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'w') as f: print(report,file=f)
+          PY
