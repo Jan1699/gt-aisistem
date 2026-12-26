@@ -1,0 +1,41 @@
+name: GT public feed connectivity check
+on:
+  push:
+    branches: [gt-public-feed-check]
+    paths: ['.github/workflows/gt-public-feed-check.yml']
+permissions: {}
+jobs:
+  public-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Validate closed public Binance candles
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error, decimal, concurrent.futures
+          D=decimal.Decimal
+          symbols="BTC ETH SOL XRP BNB ADA AVAX LINK DOGE LTC DOT BCH NEAR TRX UNI PEPE SUI ARB INJ AAVE HBAR FET XLM ALGO".split()
+          end=time.time_ns()//1000000//300000*300000-1
+          def collect(symbol):
+              try:
+                  url=f'https://data-api.binance.vision/api/v3/klines?symbol={symbol}USDT&interval=5m&limit=12&endTime={end}'
+                  with urllib.request.urlopen(url,timeout=10) as response:
+                      rows=json.load(response)
+                  assert len(rows)==12 and rows[-1][6]==end
+                  for i,r in enumerate(rows):
+                      assert len(r)==12 and isinstance(r[0],int) and r[0]%300000==0 and r[6]==r[0]+299999 and r[6]<=end and (not i or r[0]==rows[i-1][0]+300000)
+                      o,h,l,c=map(D,r[1:5]); assert all(v.is_finite() and v>0 for v in (o,h,l,c)) and h>=max(o,l,c) and l<=min(o,h,c)
+                      v,q,b,bq=map(D,(r[5],r[7],r[9],r[10])); assert all(x.is_finite() and x>=0 for x in (v,q,b,bq)) and b<=v and bq<=q and isinstance(r[8],int) and r[8]>=0
+                  return symbol, {"status":"ok","closed":len(rows),"end":end}
+              except urllib.error.HTTPError as e:
+                  return symbol,{"status":"http","code":e.code}
+              except Exception as e:
+                  return symbol,{"status":"error","type":type(e).__name__}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+              result=dict(pool.map(collect,symbols))
+          print(json.dumps(result,sort_keys=True))
+          valid=sum(x['status']=='ok' for x in result.values())
+          print(f'Valid public markets: {valid}/24, closed candle end {end}')
+          if valid<12 or result['BTC']['status']!='ok': raise SystemExit(1)
+          PY
