@@ -1,0 +1,60 @@
+name: GT public M5 candle archive
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/gt-public-m5.yml']
+  schedule:
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: gt-public-m5-archive
+  cancel-in-progress: false
+jobs:
+  public-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fetch and verify public closed candles only
+        id: collect
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error, decimal, concurrent.futures, pathlib
+          D=decimal.Decimal
+          symbols="BTC ETH SOL XRP BNB ADA AVAX LINK DOGE LTC DOT BCH NEAR TRX UNI PEPE SUI ARB INJ AAVE HBAR FET XLM ALGO".split()
+          end=time.time_ns()//1000000//300000*300000-1
+          def collect(symbol):
+              try:
+                  url=f'https://data-api.binance.vision/api/v3/klines?symbol={symbol}USDT&interval=5m&limit=12&endTime={end}'
+                  with urllib.request.urlopen(url,timeout=10) as response:
+                      rows=json.load(response)
+                  assert len(rows)==12 and rows[-1][6]==end
+                  for i,r in enumerate(rows):
+                      assert len(r)==12 and isinstance(r[0],int) and r[0]%300000==0 and r[6]==r[0]+299999 and r[6]<=end and (not i or r[0]==rows[i-1][0]+300000)
+                      o,h,l,c=map(D,r[1:5]); assert all(v.is_finite() and v>0 for v in (o,h,l,c)) and h>=max(o,l,c) and l<=min(o,h,c)
+                      v,q,b,bq=map(D,(r[5],r[7],r[9],r[10])); assert all(x.is_finite() and x>=0 for x in (v,q,b,bq)) and b<=v and bq<=q and isinstance(r[8],int) and r[8]>=0
+                  return symbol+"USDT", [r[:11] for r in rows], None
+              except urllib.error.HTTPError as e:
+                  return symbol+"USDT",None,f'HTTP {e.code}'
+              except Exception as e:
+                  return symbol+"USDT",None,type(e).__name__
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+              result=list(pool.map(collect,symbols))
+          data={symbol:rows for symbol,rows,error in result if rows}
+          errors={symbol:error for symbol,rows,error in result if error}
+          doc={"source":"Binance Spot public M5","end":end,"collectedAt":time.time_ns()//1000000,"data":data,"missing":list(errors),"errors":errors}
+          if data:
+              pathlib.Path("gt-public-m5.json").write_text(json.dumps(doc,separators=(',',':'),sort_keys=True),encoding='utf-8')
+          print(f'Valid public markets: {len(data)}/24, closed candle end {end}, errors: {json.dumps(errors)}')
+          if len(data)<12 or "BTCUSDT" not in data: raise SystemExit(1)
+          PY
+      - name: Keep data for one day for private downstream ingestion
+        if: ${{ always() && hashFiles('gt-public-m5.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gt-public-m5-${{ github.run_id }}
+          path: gt-public-m5.json
+          retention-days: 1
+          compression-level: 9
+          if-no-files-found: error
